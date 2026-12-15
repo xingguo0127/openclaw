@@ -4,6 +4,8 @@ import { bareSessionKey, ScreenContextStore, sanitizeField } from "./src/state.j
 
 export { ScreenContextStore };
 
+const screenStoreKey = Symbol.for("openclaw.flowosScreenContextStore");
+
 function reject(respond: GatewayRequestHandlerOptions["respond"], message: string): void {
   respond(false, undefined, { code: "INVALID_REQUEST", message });
 }
@@ -26,7 +28,10 @@ export default definePluginEntry({
   name: "FlowOS Screen Context",
   description: "Split-screen / foreground-app context for the phone, injected every agent turn",
   register(api) {
-    const store = new ScreenContextStore();
+    // Gateway RPCs and Agent hooks can register separately in the same process.
+    // Both must use the same session store even when the plugin is loaded twice.
+    const root = globalThis as typeof globalThis & { [screenStoreKey]?: ScreenContextStore };
+    const store = (root[screenStoreKey] ??= new ScreenContextStore());
 
     // Same trust bar as flowos-surface-context: paired operator device (device-token auth) only.
     // Params: { sessionKey, ...payload }; the device sends the bare "session_xxx" key.

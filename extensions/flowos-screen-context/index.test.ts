@@ -39,8 +39,9 @@ describe("flowos-screen-context", () => {
     );
   });
 
-  it("injects ambient context under the agent-scoped key without waking the agent", async () => {
-    const { call, hook, enqueueSystemEvent, requestHeartbeat } = setup();
+  it("shares ambient context across Gateway and Agent registrations for the same session", async () => {
+    const { call, enqueueSystemEvent, requestHeartbeat } = setup();
+    const { hook } = setup();
     const respond = call("flowos.screen.ambient.enter", {
       sessionKey: "session_a",
       package: "com.xingin.xhs",
@@ -60,8 +61,9 @@ describe("flowos-screen-context", () => {
     expect(await hook()({}, { sessionKey: "agent:main:session_other" })).toBeUndefined();
   });
 
-  it("collab enter injects, wakes the agent; exit clears and wakes again", async () => {
-    const { call, hook, enqueueSystemEvent, requestHeartbeat } = setup();
+  it("propagates collab enter and exit across registrations and wakes the agent", async () => {
+    const { call, enqueueSystemEvent, requestHeartbeat } = setup();
+    const { hook } = setup();
     call("flowos.screen.collab.enter", {
       sessionKey: "session_b",
       leftPackage: "com.tencent.mm",
