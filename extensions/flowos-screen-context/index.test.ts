@@ -1,19 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
-import { bareSessionKey, sanitizeField, ScreenContextStore } from "./src/state.js";
+import { sanitizeField, ScreenContextStore, screenSessionKey } from "./src/state.js";
 
 const pairedOperator = {
   isDeviceTokenAuth: true,
   connect: { role: "operator", device: { id: "android-device" } },
 } as never;
 
-function setup() {
+function setup(defaultAgent = "main") {
   const methods = new Map<string, (opts: never) => void>();
-  let hook: ((event: unknown, ctx: { sessionKey?: string }) => Promise<unknown>) | undefined;
+  let hook:
+    | ((event: unknown, ctx: { sessionKey?: string; agentId?: string }) => Promise<unknown>)
+    | undefined;
   const enqueueSystemEvent = vi.fn(() => true);
   const requestHeartbeat = vi.fn();
   plugin.register({
-    config: { agents: { list: [{ id: "main", default: true }] } },
+    config: { agents: { list: [{ id: defaultAgent, default: true }] } },
     registerGatewayMethod: (name: string, fn: (opts: never) => void) => methods.set(name, fn),
     on: (name: string, fn: typeof hook) => {
       if (name === "before_prompt_build") hook = fn;
@@ -39,8 +41,9 @@ describe("flowos-screen-context", () => {
     );
   });
 
-  it("injects ambient context under the agent-scoped key without waking the agent", async () => {
-    const { call, hook, enqueueSystemEvent, requestHeartbeat } = setup();
+  it("shares ambient context across Gateway and Agent registrations for the same session", async () => {
+    const { call, enqueueSystemEvent, requestHeartbeat } = setup();
+    const { hook } = setup();
     const respond = call("flowos.screen.ambient.enter", {
       sessionKey: "session_a",
       package: "com.xingin.xhs",
@@ -60,8 +63,35 @@ describe("flowos-screen-context", () => {
     expect(await hook()({}, { sessionKey: "agent:main:session_other" })).toBeUndefined();
   });
 
-  it("collab enter injects, wakes the agent; exit clears and wakes again", async () => {
-    const { call, hook, enqueueSystemEvent, requestHeartbeat } = setup();
+  it("uses the Gateway's normalized default agent for bare phone sessions", async () => {
+    const { call } = setup("work.assistant");
+    const { hook } = setup("work.assistant");
+    call("flowos.screen.ambient.enter", { sessionKey: "mobile", package: "app.work" });
+    expect(await hook()({}, { sessionKey: "agent:work-assistant:mobile" })).toMatchObject({
+      prependContext: expect.stringContaining("app.work"),
+    });
+    expect(await hook()({}, { sessionKey: "agent:main:mobile" })).toBeUndefined();
+  });
+
+  it("isolates agents with the same session name across registrations", async () => {
+    const { call } = setup();
+    const { hook } = setup();
+    call("flowos.screen.ambient.enter", { sessionKey: "shared", package: "app.one" });
+    expect(await hook()({}, { sessionKey: "agent:note:shared" })).toBeUndefined();
+    expect(await hook()({}, { sessionKey: "shared", agentId: "note" })).toBeUndefined();
+    expect(await hook()({}, { sessionKey: "agent:main:shared", agentId: "note" })).toBeUndefined();
+    call("flowos.screen.ambient.enter", { sessionKey: "agent:note:shared", package: "app.two" });
+    expect(await hook()({}, { sessionKey: "agent:main:shared" })).toMatchObject({
+      prependContext: expect.stringContaining("app.one"),
+    });
+    expect(await hook()({}, { sessionKey: "agent:note:shared" })).toMatchObject({
+      prependContext: expect.stringContaining("app.two"),
+    });
+  });
+
+  it("propagates collab enter and exit across registrations and wakes the agent", async () => {
+    const { call, enqueueSystemEvent, requestHeartbeat } = setup();
+    const { hook } = setup();
     call("flowos.screen.collab.enter", {
       sessionKey: "session_b",
       leftPackage: "com.tencent.mm",
@@ -106,9 +136,9 @@ describe("flowos-screen-context", () => {
     expect(sanitizeField(42)).toBeNull();
   });
 
-  it("normalizes session keys to the bare id", () => {
-    expect(bareSessionKey("agent:main:session_x")).toBe("session_x");
-    expect(bareSessionKey("session_x")).toBe("session_x");
-    expect(bareSessionKey("  ")).toBeNull();
+  it("adds the default scope only to bare phone keys", () => {
+    expect(screenSessionKey("agent:main:session_x", "other")).toBe("agent:main:session_x");
+    expect(screenSessionKey("session_x", "other")).toBe("agent:other:session_x");
+    expect(screenSessionKey("  ", "main")).toBeNull();
   });
 });

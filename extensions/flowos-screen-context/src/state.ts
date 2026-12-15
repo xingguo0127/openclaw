@@ -3,7 +3,7 @@
 // push a light header every turn, let the agent pull details on demand
 // (nodes invoke screen.viewtree / screen.capture).
 //
-// Deliberately not persisted: process-local, ephemeral, keyed by bare session id.
+// Deliberately not persisted: process-local, ephemeral, keyed by agent-scoped session id.
 // ambient has no "exited": every panel summon opens a new session, so the state dies with the key.
 
 const BRACKETED_SYSTEM_TAG_RE = /\[\s*(System\s*Message|System|Assistant|Internal)\s*\]/gi;
@@ -25,16 +25,24 @@ export function sanitizeField(input: unknown): string | null {
   return cleaned || null;
 }
 
-/**
- * Bare session id. Devices send "session_xxx" while the reply side sees "agent:<id>:session_xxx";
- * both ends drop the "agent:<id>:" prefix so set/get use the same key.
- */
-export function bareSessionKey(key: unknown): string | null {
-  if (typeof key !== "string") {
+// Phones send bare session IDs. Keep the agent prefix on the shared store key
+// so two agents using the same session name cannot see each other's screen.
+export function screenSessionKey(
+  key: unknown,
+  defaultAgent: string,
+  agentId?: string,
+): string | null {
+  const raw = typeof key === "string" ? key.trim() : "";
+  if (!raw) {
     return null;
   }
-  const trimmed = key.trim().replace(/^agent:[^:]+:/, "");
-  return trimmed || null;
+  if (!raw.startsWith("agent:")) {
+    return `agent:${agentId || defaultAgent}:${raw}`;
+  }
+  if (agentId && !raw.startsWith(`agent:${agentId}:`)) {
+    return null;
+  }
+  return /^agent:[^:]+:.+/.test(raw) ? raw : null;
 }
 
 export type CollabState = {
@@ -108,8 +116,7 @@ export class ScreenContextStore {
     return state;
   }
 
-  buildPrompt(sessionKey: unknown): string | null {
-    const key = bareSessionKey(sessionKey);
+  buildPrompt(key: string | null): string | null {
     if (!key) {
       return null;
     }

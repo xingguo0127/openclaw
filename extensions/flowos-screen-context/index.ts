@@ -1,8 +1,11 @@
+import { resolveDefaultAgentId } from "openclaw/plugin-sdk/config-runtime";
 import type { GatewayRequestHandlerOptions } from "openclaw/plugin-sdk/gateway-runtime";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import { bareSessionKey, ScreenContextStore, sanitizeField } from "./src/state.js";
+import { screenSessionKey, ScreenContextStore, sanitizeField } from "./src/state.js";
 
 export { ScreenContextStore };
+
+const screenStoreKey = Symbol.for("openclaw.flowosScreenContextStore");
 
 function reject(respond: GatewayRequestHandlerOptions["respond"], message: string): void {
   respond(false, undefined, { code: "INVALID_REQUEST", message });
@@ -14,19 +17,17 @@ function trustedOperator(client: GatewayRequestHandlerOptions["client"]): boolea
   );
 }
 
-function defaultAgentId(config: {
-  agents?: { list?: Array<{ id?: string; default?: boolean }> };
-}): string {
-  const agents = Array.isArray(config.agents?.list) ? config.agents.list : [];
-  return (agents.find((item) => item.default)?.id ?? agents[0]?.id ?? "main").trim().toLowerCase();
-}
-
 export default definePluginEntry({
   id: "flowos-screen-context",
   name: "FlowOS Screen Context",
   description: "Split-screen / foreground-app context for the phone, injected every agent turn",
   register(api) {
-    const store = new ScreenContextStore();
+    // Gateway RPCs and Agent hooks can register separately in the same process.
+    // Both must use the same session store even when the plugin is loaded twice.
+    const root = globalThis as typeof globalThis & { [screenStoreKey]?: ScreenContextStore };
+    const store = (root[screenStoreKey] ??= new ScreenContextStore());
+
+    const defaultAgent = resolveDefaultAgentId(api.config);
 
     // Same trust bar as flowos-surface-context: paired operator device (device-token auth) only.
     // Params: { sessionKey, ...payload }; the device sends the bare "session_xxx" key.
@@ -39,7 +40,7 @@ export default definePluginEntry({
           return;
         }
         const input = (params ?? {}) as Record<string, unknown>;
-        const sessionKey = bareSessionKey(input.sessionKey);
+        const sessionKey = screenSessionKey(input.sessionKey, defaultAgent);
         if (!sessionKey || sessionKey.length > 512) {
           reject(respond, "valid sessionKey is required");
           return;
@@ -49,15 +50,9 @@ export default definePluginEntry({
       };
     }
 
-    // Agent-scoped key for system events (the queue is keyed by the canonical session key).
-    function scopedKey(sessionKey: string): string {
-      return `agent:${defaultAgentId(api.config)}:${sessionKey}`;
-    }
-
     function wake(sessionKey: string, summary: string, reason: string): void {
-      const key = scopedKey(sessionKey);
       const queued = api.runtime.system.enqueueSystemEvent(summary, {
-        sessionKey: key,
+        sessionKey,
         contextKey: "collab",
       });
       if (queued) {
@@ -66,7 +61,7 @@ export default definePluginEntry({
           source: "other",
           intent: "event",
           reason,
-          sessionKey: key,
+          sessionKey,
         });
       }
     }
@@ -106,7 +101,8 @@ export default definePluginEntry({
     );
 
     api.on("before_prompt_build", async (_event, context) => {
-      const prependContext = store.buildPrompt(context.sessionKey);
+      const key = screenSessionKey(context.sessionKey, defaultAgent, context.agentId);
+      const prependContext = store.buildPrompt(key);
       return prependContext ? { prependContext } : undefined;
     });
   },
